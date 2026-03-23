@@ -1,0 +1,16 @@
+{
+  "name": "tyde-proxy-poc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tyde intranet access POC via relay proxy",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "gateway": "node src/gateway.js",
+    "local-agent": "node src/local-agent.js",
+    "internal-site": "node src/internal-site.js",
+    "smoke": "node src/smoke.js"
+  }
+}
