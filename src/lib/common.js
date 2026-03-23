@@ -29,6 +29,20 @@ function parseArgs(argv) {
   return args;
 }
 
+function findMistypedArg(args, expectedKey, aliases) {
+  if (args[expectedKey] !== undefined) {
+    return null;
+  }
+
+  for (const alias of aliases) {
+    if (args[alias] !== undefined) {
+      return alias;
+    }
+  }
+
+  return null;
+}
+
 function parseHostPort(raw, fallbackHost, fallbackPort) {
   if (!raw) {
     return { host: fallbackHost, port: fallbackPort };
@@ -149,6 +163,7 @@ function waitForPort({ host, port, timeoutMs = 5000 }) {
 
 module.exports = {
   copyHeaders,
+  findMistypedArg,
   headersToLines,
   isAllowedHost,
   parseAllowRules,

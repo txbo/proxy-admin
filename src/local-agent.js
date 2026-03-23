@@ -5,12 +5,21 @@ const net = require('net');
 const { randomUUID } = require('crypto');
 const {
   copyHeaders,
+  findMistypedArg,
   headersToLines,
   parseArgs,
   parseHostPort
 } = require('./lib/common');
 
 const args = parseArgs(process.argv.slice(2));
+const mistypedGatewayArg = findMistypedArg(args, 'gateway', ['getway', 'geteway']);
+if (mistypedGatewayArg) {
+  console.error(
+    `[local-agent] unknown option "--${mistypedGatewayArg}". Did you mean "--gateway"?`
+  );
+  process.exit(1);
+}
+
 const listen = parseHostPort(args.listen || process.env.LOCAL_AGENT_LISTEN, '127.0.0.1', 17890);
 const gateway = parseHostPort(args.gateway || process.env.GATEWAY_ADDR, '127.0.0.1', 18732);
 const token = args.token || process.env.TUNNEL_TOKEN || 'tyde-demo-token';
@@ -148,9 +157,36 @@ async function handleHttpRequest(req, res) {
     upstreamRes.pipe(res);
   });
 
+  upstreamReq.on('socket', (socket) => {
+    socket.on('error', (error) => {
+      if (verbose) {
+        log(`HTTP upstream socket ${traceId} error: ${error.code || error.message}`);
+      }
+    });
+  });
+
   upstreamReq.on('error', (error) => {
-    res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: false, traceId, error: error.message }));
+    if (!res.headersSent) {
+      res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, traceId, error: error.message }));
+      return;
+    }
+
+    res.destroy(error);
+  });
+
+  req.on('error', (error) => {
+    if (verbose) {
+      log(`HTTP client request ${traceId} error: ${error.code || error.message}`);
+    }
+    upstreamReq.destroy(error);
+  });
+
+  res.on('error', (error) => {
+    if (verbose) {
+      log(`HTTP client response ${traceId} error: ${error.code || error.message}`);
+    }
+    upstreamReq.destroy(error);
   });
 
   req.pipe(upstreamReq);
@@ -174,6 +210,29 @@ function writeRawRequest(socket, req, path, head) {
   }
 }
 
+function bridgeSockets(clientSocket, upstreamSocket) {
+  clientSocket.pipe(upstreamSocket);
+  upstreamSocket.pipe(clientSocket);
+
+  const destroyUpstream = () => upstreamSocket.destroy();
+  const destroyClient = () => clientSocket.destroy();
+
+  clientSocket.once('error', (error) => {
+    if (verbose) {
+      log(`client socket error: ${error.code || error.message}`);
+    }
+    destroyUpstream();
+  });
+  upstreamSocket.once('error', (error) => {
+    if (verbose) {
+      log(`upstream socket error: ${error.code || error.message}`);
+    }
+    destroyClient();
+  });
+  clientSocket.once('close', destroyUpstream);
+  upstreamSocket.once('close', destroyClient);
+}
+
 async function handleConnect(req, clientSocket, head) {
   const [targetHost, targetPortText] = String(req.url || '').split(':');
   const targetPort = Number.parseInt(targetPortText || '443', 10);
@@ -190,13 +249,7 @@ async function handleConnect(req, clientSocket, head) {
     if (head && head.length) {
       socket.write(head);
     }
-    clientSocket.pipe(socket);
-    socket.pipe(clientSocket);
-
-    const destroyPeer = () => socket.destroy();
-    clientSocket.once('error', destroyPeer);
-    clientSocket.once('close', destroyPeer);
-    socket.once('close', () => clientSocket.destroy());
+    bridgeSockets(clientSocket, socket);
 
     if (verbose) {
       log(`CONNECT ${traceId} ${targetHost}:${targetPort}`);
@@ -221,13 +274,7 @@ async function handleUpgrade(req, clientSocket, head) {
 
     writeRawRequest(socket, req, `${targetUrl.pathname}${targetUrl.search}`, head);
 
-    clientSocket.pipe(socket);
-    socket.pipe(clientSocket);
-
-    const destroyPeer = () => socket.destroy();
-    clientSocket.once('error', destroyPeer);
-    clientSocket.once('close', destroyPeer);
-    socket.once('close', () => clientSocket.destroy());
+    bridgeSockets(clientSocket, socket);
 
     if (verbose) {
       log(`UPGRADE ${traceId} ${targetUrl.href}`);
@@ -239,6 +286,13 @@ async function handleUpgrade(req, clientSocket, head) {
 }
 
 const server = http.createServer(handleHttpRequest);
+server.on('connection', (socket) => {
+  socket.on('error', (error) => {
+    if (verbose) {
+      log(`server socket error: ${error.code || error.message}`);
+    }
+  });
+});
 server.on('connect', handleConnect);
 server.on('upgrade', handleUpgrade);
 server.on('clientError', (error, socket) => {
